@@ -32,7 +32,7 @@
         <PackageReference Include="Soenneker.Managers.Runners" Version="11.0.2823" />
         <PackageReference Include="Soenneker.OpenApi.Fixer" Version="11.0.478" />
         <PackageReference Include="Soenneker.Playwrights.Installation" Version="11.0.298" />
-        <PackageReference Include="Soenneker.Postman.Converter" Version="11.0.218" />
+        <PackageReference Include="Soenneker.Postman.Converter" Version="11.0.219" />
         <PackageReference Include="Soenneker.OpenApi.Merger" Version="11.0.322" />
     </ItemGroup>
     <ItemGroup>
