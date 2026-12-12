@@ -36,6 +36,7 @@ public sealed class ConsoleHostedService : IHostedService
 
                 try
                 {
+                    operationCts.Token.ThrowIfCancellationRequested();
                     await _fileOperationsUtil.Process(operationCts.Token);
 
                     _logger.LogInformation("Complete!");
@@ -60,7 +61,7 @@ public sealed class ConsoleHostedService : IHostedService
                     // Stop the application once the work is done
                     _appLifetime.StopApplication();
                 }
-            }, cancellationToken);
+            }, CancellationToken.None);
         });
 
         return Task.CompletedTask;
