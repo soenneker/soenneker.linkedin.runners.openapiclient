@@ -25,34 +25,68 @@ public sealed class HybridOpenApiBuilder
         foreach ((string category, JsonNode? entries) in learn["components"]!.AsObject())
         {
             result["components"]![category] ??= new JsonObject();
-            foreach ((string name, JsonNode? value) in entries!.AsObject())
+            JsonObject definitions = entries!.AsObject();
+            var members = definitions.ToArray();
+            definitions.Clear();
+            foreach ((string name, JsonNode? value) in members)
             {
                 string key = "Learn_" + name;
                 if (result["components"]![category]![key] != null)
                     throw new InvalidOperationException("Component namespace collision: " + key);
-                result["components"]![category]![key] = value?.DeepClone();
+                result["components"]![category]![key] = value;
             }
         }
         JsonObject paths = result["paths"]!.AsObject();
-        foreach ((string path, JsonNode? item) in paths.ToArray())
+        var byPath = new Dictionary<string, List<JsonNode?>>(StringComparer.Ordinal);
+        foreach ((string path, JsonNode? item) in learn["paths"]!.AsObject())
+        {
+            string key = Canonical(path);
+            if (!byPath.TryGetValue(key, out List<JsonNode?>? entries))
+                byPath.Add(key, entries = []);
+            entries.Add(item);
+        }
+
+        foreach ((string path, JsonNode? item) in paths)
         {
             string canonical = Canonical(path);
-            foreach ((string method, JsonNode? operationNode) in item!.AsObject().ToArray())
+            byPath.TryGetValue(canonical, out List<JsonNode?>? candidates);
+            foreach ((string method, JsonNode? operationNode) in item!.AsObject())
             {
                 if (!Methods.Contains(method) || operationNode is not JsonObject operation) continue;
-                var candidates = learn["paths"]!.AsObject().Where(p => Canonical(p.Key) == canonical).ToArray();
-                // Collections often leave baseUrl in an external environment, hiding /rest or /v2 from the path.
-                // Resolve the match only if Learn supplies a unique endpoint; never silently equate known versions.
-                if (candidates.Length == 0 && (operation["servers"] ?? item["servers"] ?? result["servers"]) is JsonArray servers && servers.OfType<JsonObject>().Any(server => server["url"]?.ToString().Contains('{') == true))
-                    candidates = learn["paths"]!.AsObject().Where(p => Canonical(p.Key).EndsWith(canonical, StringComparison.Ordinal) && p.Value?[method] != null).ToArray();
-                JsonObject[] matches = candidates.Select(p => p.Value?[method]).OfType<JsonObject>().ToArray();
-                if (matches.Length != 1)
+                JsonObject? doc = null;
+                bool ambiguous = false;
+                if (candidates is not null)
+                {
+                    foreach (JsonNode? candidate in candidates)
+                    {
+                        if (candidate?[method] is not JsonObject match) continue;
+                        if (doc is not null) { ambiguous = true; break; }
+                        doc = match;
+                    }
+                }
+                // An unresolved server variable can hide a version prefix. Only accept a unique suffix match.
+                else if ((operation["servers"] ?? item["servers"] ?? result["servers"]) is JsonArray servers &&
+                         servers.OfType<JsonObject>().Any(server => server["url"]?.ToString().Contains('{') == true))
+                {
+                    foreach ((string key, List<JsonNode?> entries) in byPath)
+                    {
+                        if (!key.EndsWith(canonical, StringComparison.Ordinal)) continue;
+                        foreach (JsonNode? candidate in entries)
+                        {
+                            if (candidate?[method] is not JsonObject match) continue;
+                            if (doc is not null) { ambiguous = true; break; }
+                            doc = match;
+                        }
+                        if (ambiguous) break;
+                    }
+                }
+
+                if (doc is null || ambiguous)
                 {
                     issues.Add(new("postman", method.ToUpperInvariant() + " " + path,
-                        matches.Length == 0 ? "No Learn operation matched; Postman definition retained." : "Multiple Learn operations matched; Postman definition retained."));
+                        doc is null ? "No Learn operation matched; Postman definition retained." : "Multiple Learn operations matched; Postman definition retained."));
                     continue;
                 }
-                JsonObject doc = matches[0];
                 if (!CompatibleSelectors(operation, doc))
                 {
                     issues.Add(new(doc["x-source-url"]?.ToString() ?? "learn", path, "Rest.li action/finder selectors differ; Postman definition retained."));
@@ -218,8 +252,9 @@ public sealed class HybridOpenApiBuilder
     private static void RewriteReferences(JsonNode node)
     {
         if (node is JsonObject obj)
-            foreach ((string key, JsonNode? value) in obj.ToArray())
+            for (int i = 0; i < obj.Count; i++)
             {
+                (string key, JsonNode? value) = obj.GetAt(i);
                 if (key == "$ref" && value?.ToString().StartsWith("#/components/", StringComparison.Ordinal) == true)
                 {
                     string reference = value.ToString();

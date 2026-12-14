@@ -12,6 +12,9 @@ internal sealed class SchemaBuilder
     private readonly Dictionary<string, string> _references = new(StringComparer.Ordinal);
     private readonly List<(DocumentationPage page, DocumentationBlock table, string name)> _tables = [];
     private readonly List<DocumentationIssue> _issues;
+    private readonly Dictionary<string, List<string>> _byPage = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<(string Section, string Name)>> _byPath = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string Url, string Type), string?> _localNames = new();
 
     public SchemaBuilder(IReadOnlyList<DocumentationPage> pages, List<DocumentationIssue> issues)
     {
@@ -30,10 +33,28 @@ internal sealed class SchemaBuilder
                 _references.TryAdd(key, name);
                 _schemas[name] = new JsonObject();
                 _tables.Add((page, table, name));
+                if (!_byPage.TryGetValue(page.Url, out var names))
+                    _byPage.Add(page.Url, names = []);
+                names.Add(name);
+
+                string path = new Uri(page.Url).AbsolutePath;
+                if (!_byPath.TryGetValue(path, out var linked))
+                    _byPath.Add(path, linked = []);
+                string section = NormalizeTypeName(table.Section);
+                string anchor = NormalizeTypeName(table.Anchor);
+                linked.Add((section, name));
+                AddLocalName(page.Url, section, name);
+                if (anchor != section) AddLocalName(page.Url, anchor, name);
             }
         }
         foreach ((DocumentationPage page, DocumentationBlock table, string name) in _tables)
             _schemas[name] = FromTable(page, table);
+    }
+
+    private void AddLocalName(string url, string type, string name)
+    {
+        if (!_localNames.TryAdd((url, type), name))
+            _localNames[(url, type)] = null;
     }
 
     public JsonObject Schemas => _schemas;
@@ -72,13 +93,37 @@ internal sealed class SchemaBuilder
                 return new JsonObject { ["type"] = "object", ["additionalProperties"] = values, ["x-linkedin-inferred-from-example"] = true };
             }
             // Only consider definitions in this article or definitions explicitly linked by it.
-            var candidates = _tables.Where(t => t.page.Url == page.Url || page.Links.Contains(t.page.Url, StringComparer.Ordinal))
-                .Select(t => (t.name, schema: (JsonObject)_schemas[t.name]!, score: Score((JsonObject)_schemas[t.name]!, obj)))
-                .Where(t => t.score > 0).OrderByDescending(t => t.score).ThenBy(t => t.name, StringComparer.Ordinal).ToList();
-            if (candidates.Count > 0 && (candidates.Count == 1 || candidates[0].score > candidates[1].score))
+            string? best = null;
+            int bestScore = 0;
+            bool tied = false;
+            Consider(page.Url);
+            if (page.Links.Count > 0)
             {
-                var result = (JsonObject)candidates[0].schema.DeepClone();
-                result["x-linkedin-schema"] = candidates[0].name;
+                var seen = new HashSet<string>(StringComparer.Ordinal) { page.Url };
+                foreach (string link in page.Links)
+                    if (seen.Add(link)) Consider(link);
+            }
+
+            void Consider(string url)
+            {
+                if (!_byPage.TryGetValue(url, out List<string>? names)) return;
+                foreach (string candidate in names)
+                {
+                    int score = Score((JsonObject)_schemas[candidate]!, obj);
+                    if (score > bestScore)
+                    {
+                        best = candidate;
+                        bestScore = score;
+                        tied = false;
+                    }
+                    else if (score == bestScore) tied = true;
+                }
+            }
+
+            if (best is not null && !tied)
+            {
+                var result = (JsonObject)_schemas[best]!.DeepClone();
+                result["x-linkedin-schema"] = best;
                 var properties = (JsonObject)result["properties"]!;
                 foreach ((string name, JsonNode? sample) in obj)
                 {
@@ -117,7 +162,9 @@ internal sealed class SchemaBuilder
     private static int Score(JsonObject schema, JsonObject example)
     {
         if (schema["properties"] is not JsonObject props || example.Count == 0) return 0;
-        int matched = example.Count(p => props.ContainsKey(p.Key));
+        int matched = 0;
+        foreach (var property in example)
+            if (props.ContainsKey(property.Key)) matched++;
         // A single generic field such as id is not evidence that two entities have the same schema.
         return matched >= 2 && matched * 2 >= example.Count ? matched * 100 / example.Count + matched : 0;
     }
@@ -198,9 +245,16 @@ internal sealed class SchemaBuilder
             string? name = null;
             if (!_references.TryGetValue(Key(link, uri.Fragment.TrimStart('#')), out name) && uri.Fragment.Length == 0)
             {
-                var linked = _tables.Where(t => new Uri(t.page.Url).AbsolutePath == uri.AbsolutePath).ToArray();
-                if (linked.Length == 1) name = linked[0].name;
-                else name = linked.FirstOrDefault(t => NormalizeTypeName(t.table.Section) == NormalizeTypeName(type)).name;
+                if (_byPath.TryGetValue(uri.AbsolutePath, out var linked))
+                {
+                    if (linked.Count == 1) name = linked[0].Name;
+                    else
+                    {
+                        string normalized = NormalizeTypeName(type);
+                        foreach (var candidate in linked)
+                            if (candidate.Section == normalized) { name = candidate.Name; break; }
+                    }
+                }
             }
             if (name != null)
             {
@@ -221,9 +275,8 @@ internal sealed class SchemaBuilder
             return new JsonObject { ["type"] = "array", ["items"] = element.Length > 0 ? Type(new DocumentationCell { Text = element }, page, table) : new JsonObject() };
         }
         string localType = Regex.Replace(type, @"(?i)\b(optional|type)\b", "").Trim();
-        var local = _tables.Where(t => t.page.Url == page.Url &&
-            (NormalizeTypeName(t.table.Section) == NormalizeTypeName(localType) || NormalizeTypeName(t.table.Anchor) == NormalizeTypeName(localType))).ToList();
-        if (local.Count == 1) return new JsonObject { ["allOf"] = new JsonArray(new JsonObject { ["$ref"] = "#/components/schemas/" + local[0].name }) };
+        if (_localNames.TryGetValue((page.Url, NormalizeTypeName(localType)), out string? local) && local != null)
+            return new JsonObject { ["allOf"] = new JsonArray(new JsonObject { ["$ref"] = "#/components/schemas/" + local }) };
         if (Regex.IsMatch(lower, @"\burn\b|urn$|\bstring\b|\btext\b|\burl\b|\buri\b|\benum\b")) return new JsonObject { ["type"] = "string" };
         if (Regex.IsMatch(lower, @"\bboolean\b|^bool$")) return new JsonObject { ["type"] = "boolean" };
         if (Regex.IsMatch(lower, @"\blong\b|\bint64\b|\bepoch\b|^time$")) return new JsonObject { ["type"] = "integer", ["format"] = "int64" };

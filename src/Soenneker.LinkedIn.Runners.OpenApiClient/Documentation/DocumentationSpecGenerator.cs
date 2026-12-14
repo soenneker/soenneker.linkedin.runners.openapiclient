@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -30,7 +31,7 @@ public sealed class DocumentationSpecGenerator(ILearnDocumentationSource source,
         string baselineSpec = Path.Combine(baseline, "openapi.json");
         JsonObject? previousManifest = File.Exists(baselineManifest) ? JsonNode.Parse(await File.ReadAllTextAsync(baselineManifest, cancellationToken))!.AsObject() : null;
         JsonObject? previousSpec = File.Exists(baselineSpec) ? JsonNode.Parse(await File.ReadAllTextAsync(baselineSpec, cancellationToken))!.AsObject() : null;
-        JsonObject? publishedSpec = File.Exists(specPath) ? JsonNode.Parse(await File.ReadAllTextAsync(specPath, cancellationToken))!.AsObject() : null;
+        JsonObject? publishedSpec = baselineSpec == specPath ? previousSpec : File.Exists(specPath) ? JsonNode.Parse(await File.ReadAllTextAsync(specPath, cancellationToken))!.AsObject() : null;
         IReadOnlyList<DocumentationPage> pages;
         PostmanBuild postman;
         string[] missingPages;
@@ -127,7 +128,7 @@ public sealed class DocumentationSpecGenerator(ILearnDocumentationSource source,
             }
         }
         bool changed = publishedSpec == null || !JsonNode.DeepEquals(publishedSpec, build.Document);
-        bool baselineChanged = previousSpec == null || !JsonNode.DeepEquals(previousSpec, build.Document);
+        bool baselineChanged = ReferenceEquals(previousSpec, publishedSpec) ? changed : previousSpec == null || !JsonNode.DeepEquals(previousSpec, build.Document);
         string[] changedPages = manifest.Where(p => !JsonNode.DeepEquals(previousManifest?[p.Key], p.Value)).Select(p => p.Key).Order(StringComparer.Ordinal).ToArray();
         string[] removedOperations = previousSpec?["x-generator"]?.ToString() == "linkedin-postman-learn-v1"
             ? Operations(previousSpec).Except(Operations(build.Document), StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray() : [];
@@ -191,13 +192,51 @@ public sealed class DocumentationSpecGenerator(ILearnDocumentationSource source,
         else yield return new SpecificationDifference(pointer, before?.DeepClone(), after?.DeepClone());
     }
 
-    private static string Serialize(JsonNode node) => Sort(node).ToJsonString(JsonOptions) + "\n";
-
-    private static JsonNode Sort(JsonNode node)
+    private static string Serialize(JsonNode node)
     {
-        if (node is JsonObject obj) return new JsonObject(obj.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => KeyValuePair.Create(p.Key, p.Value == null ? null : Sort(p.Value))));
-        if (node is JsonArray arr) return new JsonArray(arr.Select(n => n == null ? null : Sort(n)).ToArray());
-        return node.DeepClone();
+        var buffer = new ArrayBufferWriter<byte>();
+        using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { Indented = true }))
+            WriteSorted(writer, node);
+
+        buffer.GetSpan(1)[0] = (byte)'\n';
+        buffer.Advance(1);
+        return Encoding.UTF8.GetString(buffer.WrittenSpan);
+    }
+
+    private static void WriteSorted(Utf8JsonWriter writer, JsonNode? node)
+    {
+        if (node is JsonObject obj)
+        {
+            writer.WriteStartObject();
+            KeyValuePair<string, JsonNode?>[] members = ArrayPool<KeyValuePair<string, JsonNode?>>.Shared.Rent(obj.Count);
+            try
+            {
+                Span<KeyValuePair<string, JsonNode?>> entries = members.AsSpan(0, obj.Count);
+                for (int i = 0; i < entries.Length; i++)
+                    entries[i] = obj.GetAt(i);
+                entries.Sort(static (left, right) => string.CompareOrdinal(left.Key, right.Key));
+                foreach (var member in entries)
+                {
+                    writer.WritePropertyName(member.Key);
+                    WriteSorted(writer, member.Value);
+                }
+            }
+            finally
+            {
+                Array.Clear(members, 0, obj.Count);
+                ArrayPool<KeyValuePair<string, JsonNode?>>.Shared.Return(members);
+            }
+            writer.WriteEndObject();
+        }
+        else if (node is JsonArray array)
+        {
+            writer.WriteStartArray();
+            foreach (JsonNode? child in array)
+                WriteSorted(writer, child);
+            writer.WriteEndArray();
+        }
+        else if (node == null) writer.WriteNullValue();
+        else node.WriteTo(writer, JsonOptions);
     }
 
     private static async Task WriteIfChanged(string path, string content, CancellationToken cancellationToken)
