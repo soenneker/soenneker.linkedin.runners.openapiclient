@@ -29,11 +29,11 @@
         <PackageReference Include="Soenneker.Extensions.LoggerConfiguration" Version="11.0.1521" />
         <PackageReference Include="Microsoft.Extensions.Hosting" Version="11.0.1" />
         <PackageReference Include="Soenneker.Kiota.Util" Version="11.0.238" />
-        <PackageReference Include="Soenneker.Managers.Runners" Version="11.0.2863" />
-        <PackageReference Include="Soenneker.OpenApi.Fixer" Version="11.0.493" />
-        <PackageReference Include="Soenneker.Playwrights.Installation" Version="11.0.313" />
+        <PackageReference Include="Soenneker.Managers.Runners" Version="11.0.2864" />
+        <PackageReference Include="Soenneker.OpenApi.Fixer" Version="11.0.495" />
+        <PackageReference Include="Soenneker.Playwrights.Installation" Version="11.0.314" />
         <PackageReference Include="Soenneker.Postman.Converter" Version="11.0.232" />
-        <PackageReference Include="Soenneker.OpenApi.Merger" Version="11.0.343" />
+        <PackageReference Include="Soenneker.OpenApi.Merger" Version="11.0.345" />
     </ItemGroup>
     <ItemGroup>
         <EmbeddedResource Include="Documentation/ExtractArticle.js" />
