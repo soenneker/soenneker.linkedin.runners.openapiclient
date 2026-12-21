@@ -194,8 +194,10 @@ public sealed class HybridOpenApiBuilder
     {
         if (value?["$ref"]?.ToString() is string reference && reference.StartsWith("#/components/", StringComparison.Ordinal))
         {
-            string[] parts = reference.Split('/');
-            if (parts.Length == 4 && root["components"]?[parts[2]]?[parts[3].Replace("~1", "/").Replace("~0", "~")] is JsonObject target)
+            ReadOnlySpan<char> pointer = reference.AsSpan("#/components/".Length);
+            int slash = pointer.IndexOf('/');
+            if (slash >= 0 && !pointer[(slash + 1)..].Contains('/') &&
+                root["components"]?[pointer[..slash].ToString()]?[pointer[(slash + 1)..].ToString().Replace("~1", "/").Replace("~0", "~")] is JsonObject target)
                 return (JsonObject)target.DeepClone();
         }
         return value == null ? new JsonObject() : (JsonObject)value.DeepClone();

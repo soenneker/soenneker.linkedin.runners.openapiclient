@@ -160,7 +160,8 @@ public sealed class DocumentationOpenApiBuilder
     internal static string? NormalizePath(string url)
     {
         string path = url.Replace("https://api.linkedin.com", "", StringComparison.Ordinal);
-        path = path.Split('?')[0].TrimEnd('/', '.', '`');
+        int query = path.IndexOf('?');
+        path = (query < 0 ? path : path[..query]).TrimEnd('/', '.', '`');
         if (!path.StartsWith("/rest/", StringComparison.Ordinal) && !path.StartsWith("/v2/", StringComparison.Ordinal)) return null;
         path = Regex.Replace(path, @"\{\{([^{}]+)\}\}|\{([^{}]+)\}|<([^<>]+)>", m => "{" + SchemaBuilder.Identifier(m.Groups.Values.Skip(1).First(g => g.Success).Value).Trim('_') + "}");
         string[] parts = path.Split('/');
@@ -179,12 +180,18 @@ public sealed class DocumentationOpenApiBuilder
     {
         var parameters = (JsonArray)operation["parameters"]!;
         foreach (Match match in Regex.Matches(path, @"\{([^{}]+)\}")) AddParameter(parameters, match.Groups[1].Value, "path", true);
-        if (url.Contains('?'))
-            foreach (string pair in url[(url.IndexOf('?') + 1)..].Split('&'))
+        int query = url.IndexOf('?');
+        if (query >= 0)
+        {
+            ReadOnlySpan<char> parametersText = url.AsSpan(query + 1);
+            foreach (Range range in parametersText.Split('&'))
             {
-                string name = pair.Split('=')[0];
-                if (Regex.IsMatch(name, @"^[\w.\[\]]+$")) AddParameter(parameters, name, "query", false);
+                ReadOnlySpan<char> pair = parametersText[range];
+                int equals = pair.IndexOf('=');
+                ReadOnlySpan<char> name = equals < 0 ? pair : pair[..equals];
+                if (Regex.IsMatch(name, @"^[\w.\[\]]+$")) AddParameter(parameters, name.ToString(), "query", false);
             }
+        }
         if (request.Contains("X-Restli-Protocol-Version", StringComparison.OrdinalIgnoreCase))
             AddParameter(parameters, "X-Restli-Protocol-Version", "header", true, "2.0.0");
         Match restliMethod = Regex.Match(request, @"X-Restli-Method:\s*([\w_]+)", RegexOptions.IgnoreCase);

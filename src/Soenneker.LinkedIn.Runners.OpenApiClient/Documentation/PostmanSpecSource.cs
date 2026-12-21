@@ -54,9 +54,10 @@ public sealed class PostmanSpecSource(IPostmanConverter converter, IOpenApiMerge
                 JsonObject collection = root["collection"] as JsonObject ?? root;
                 if (collection["info"] == null || collection["item"] is not JsonArray)
                     throw new InvalidOperationException($"Postman did not return a collection for {prefix}.");
-                snapshots[prefix] = collection.ToJsonString();
+                string snapshot = collection.ToJsonString();
+                snapshots[prefix] = snapshot;
                 string path = Path.Combine(temporary, prefix + ".json");
-                await File.WriteAllTextAsync(path, await converter.ConvertToJson(collection.ToJsonString(), cancellationToken), cancellationToken);
+                await File.WriteAllTextAsync(path, await converter.ConvertToJson(snapshot, cancellationToken), cancellationToken);
                 inputs.Add((prefix, path));
             }
             JsonObject document = JsonNode.Parse(merger.ToJson(await merger.MergeOpenApis(inputs, cancellationToken)))!.AsObject();
