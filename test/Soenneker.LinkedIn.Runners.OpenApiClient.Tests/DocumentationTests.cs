@@ -1,3 +1,7 @@
+using Soenneker.Utils.Path;
+using Soenneker.Utils.Directory.Abstract;
+using Soenneker.Utils.MemoryStream;
+using Soenneker.Utils.File.Abstract;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -13,6 +17,10 @@ namespace Soenneker.LinkedIn.Runners.OpenApiClient.Tests;
 
 public sealed class DocumentationTests
 {
+    private static readonly IDirectoryUtil _directories = new Soenneker.Utils.Directory.DirectoryUtil(new PathUtil(), NullLogger<Soenneker.Utils.Directory.DirectoryUtil>.Instance);
+
+    private static readonly IFileUtil _files = new Soenneker.Utils.File.FileUtil(NullLogger<Soenneker.Utils.File.FileUtil>.Instance, new MemoryStreamUtil());
+
     [Test]
     public void DuplicateExamplePropertiesAreNormalizedBeforeSchemaInference()
     {
@@ -76,65 +84,65 @@ public sealed class DocumentationTests
     public async ValueTask DailyRunsAreStableAndReportFieldChanges(CancellationToken cancellationToken)
     {
         string directory = Path.Combine(Path.GetTempPath(), "linkedin-docs-test-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(directory);
+        await _directories.Create(directory, cancellationToken: cancellationToken);
         try
         {
             var source = new FakeSource { Pages = [Page()] };
-            var generator = new DocumentationSpecGenerator(source, new FakePostmanSource(), NullLogger<DocumentationSpecGenerator>.Instance);
+            var generator = new DocumentationSpecGenerator(source, new FakePostmanSource(), NullLogger<DocumentationSpecGenerator>.Instance, _files, _directories);
             var options = new DocumentationOptions { SpecOnly = true };
             Check(await generator.Generate(directory, options, cancellationToken: cancellationToken), "First generation was not detected.");
-            string original = await File.ReadAllTextAsync(Path.Combine(directory, "openapi.json"), cancellationToken: cancellationToken);
-            string report = await File.ReadAllTextAsync(Path.Combine(directory, "documentation", "changes.json"), cancellationToken: cancellationToken);
+            string original = await _files.Read(Path.Combine(directory, "openapi.json"), cancellationToken: cancellationToken);
+            string report = await _files.Read(Path.Combine(directory, "documentation", "changes.json"), cancellationToken: cancellationToken);
             Check(!await generator.Generate(directory, options, cancellationToken: cancellationToken), "Identical documentation generated a change.");
-            Check(report == await File.ReadAllTextAsync(Path.Combine(directory, "documentation", "changes.json"), cancellationToken: cancellationToken), "No-op run churned the change report.");
+            Check(report == await _files.Read(Path.Combine(directory, "documentation", "changes.json"), cancellationToken: cancellationToken), "No-op run churned the change report.");
             source.Pages[0].Blocks[0].Rows.Add([new() { Text = "newField" }, new() { Text = "boolean" }, new() { Text = "Added by documentation" }, new() { Text = "optional" }]);
             Check(await generator.Generate(directory, options, cancellationToken: cancellationToken), "New documented field was not detected without a code change.");
-            string updated = await File.ReadAllTextAsync(Path.Combine(directory, "openapi.json"), cancellationToken: cancellationToken);
+            string updated = await _files.Read(Path.Combine(directory, "openapi.json"), cancellationToken: cancellationToken);
             Check(original != updated && updated.Contains("newField", StringComparison.Ordinal), "New field missing from spec.");
-            Check((await File.ReadAllTextAsync(Path.Combine(directory, "documentation", "changes.json"), cancellationToken: cancellationToken)).Contains("newField", StringComparison.Ordinal), "Field change missing from report.");
+            Check((await _files.Read(Path.Combine(directory, "documentation", "changes.json"), cancellationToken: cancellationToken)).Contains("newField", StringComparison.Ordinal), "Field change missing from report.");
             source.Failure = new InvalidOperationException("HTTP 503");
             await MustFail(() => generator.Generate(directory, options, cancellationToken: cancellationToken));
-            Check(updated == await File.ReadAllTextAsync(Path.Combine(directory, "openapi.json"), cancellationToken: cancellationToken), "Failed crawl replaced the last good spec.");
+            Check(updated == await _files.Read(Path.Combine(directory, "openapi.json"), cancellationToken: cancellationToken), "Failed crawl replaced the last good spec.");
             source.Failure = null;
             source.Pages[0].Error = "HTTP 503";
             source.Pages[0].Blocks.Clear();
             await MustFail(() => generator.Generate(directory, options, cancellationToken: cancellationToken));
-            Check(updated == await File.ReadAllTextAsync(Path.Combine(directory, "openapi.json"), cancellationToken: cancellationToken), "An unreadable tracked article replaced the last good spec.");
+            Check(updated == await _files.Read(Path.Combine(directory, "openapi.json"), cancellationToken: cancellationToken), "An unreadable tracked article replaced the last good spec.");
         }
-        finally { Directory.Delete(directory, true); }
+        finally { await _directories.Delete(directory); }
     }
 
     [Test]
     public async ValueTask MissingPreviouslyTrackedPagesRetainSnapshotsAndAllowUpdates(CancellationToken cancellationToken)
     {
         string directory = Path.Combine(Path.GetTempPath(), "linkedin-docs-test-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(directory);
+        await _directories.Create(directory, cancellationToken: cancellationToken);
         try
         {
             var missing = new DocumentationPage { Url = "https://learn.microsoft.com/en-us/linkedin/shared/extra", Title = "Extra",
                 Blocks = [new() { Kind = "code", Section = "Get", Text = "GET https://api.linkedin.com/rest/extra" }] };
             var source = new FakeSource { Pages = [Page(), missing] };
-            var generator = new DocumentationSpecGenerator(source, new FakePostmanSource { Pages = [Page(), missing] }, NullLogger<DocumentationSpecGenerator>.Instance);
+            var generator = new DocumentationSpecGenerator(source, new FakePostmanSource { Pages = [Page(), missing] }, NullLogger<DocumentationSpecGenerator>.Instance, _files, _directories);
             var options = new DocumentationOptions { SpecOnly = true };
             await generator.Generate(directory, options, cancellationToken: cancellationToken);
-            string previous = await File.ReadAllTextAsync(Path.Combine(directory, "openapi.json"), cancellationToken: cancellationToken);
+            string previous = await _files.Read(Path.Combine(directory, "openapi.json"), cancellationToken: cancellationToken);
             source.Pages.RemoveAt(1);
             Check(!await generator.Generate(directory, options, cancellationToken: cancellationToken), "Retained snapshot changed the specification.");
-            Check(previous == await File.ReadAllTextAsync(Path.Combine(directory, "openapi.json"), cancellationToken: cancellationToken), "Missing article changed the spec.");
-            JsonNode coverage = JsonNode.Parse(await File.ReadAllTextAsync(Path.Combine(directory, "documentation", "coverage.json"), cancellationToken: cancellationToken))!;
+            Check(previous == await _files.Read(Path.Combine(directory, "openapi.json"), cancellationToken: cancellationToken), "Missing article changed the spec.");
+            JsonNode coverage = JsonNode.Parse(await _files.Read(Path.Combine(directory, "documentation", "coverage.json"), cancellationToken: cancellationToken))!;
             Check(coverage["RetainedMissingPages"]![0]!.ToString() == missing.Url, "Missing page retention was not reported.");
             source.Pages[0].Blocks[0].Rows.Add([new() { Text = "newField" }, new() { Text = "boolean" }, new() { Text = "New field" }, new() { Text = "optional" }]);
             string client = Path.Combine(directory, "client");
             Check(await generator.Generate(client, new DocumentationOptions { SpecOnly = true, BaselineDirectory = directory }, cancellationToken: cancellationToken), "Missing page prevented other updates.");
-            string updated = await File.ReadAllTextAsync(Path.Combine(client, "openapi.json"), cancellationToken: cancellationToken);
+            string updated = await _files.Read(Path.Combine(client, "openapi.json"), cancellationToken: cancellationToken);
             Check(updated.Contains("newField", StringComparison.Ordinal) && updated.Contains("/rest/extra", StringComparison.Ordinal), "Updated or retained definitions were lost.");
             Check(!await generator.Generate(client, options, cancellationToken: cancellationToken), "Retained snapshot was not copied to the output directory.");
             source.Pages.Add(missing);
             Check(!await generator.Generate(client, options, cancellationToken: cancellationToken), "Returning page changed the specification.");
-            coverage = JsonNode.Parse(await File.ReadAllTextAsync(Path.Combine(client, "documentation", "coverage.json"), cancellationToken: cancellationToken))!;
+            coverage = JsonNode.Parse(await _files.Read(Path.Combine(client, "documentation", "coverage.json"), cancellationToken: cancellationToken))!;
             Check(coverage["RetainedMissingPages"]!.AsArray().Count == 0, "Returning page was still reported as missing.");
         }
-        finally { Directory.Delete(directory, true); }
+        finally { await _directories.Delete(directory); }
     }
 
     [Test]
@@ -146,41 +154,41 @@ public sealed class DocumentationTests
         try
         {
             var source = new FakeSource { Pages = [Page()] };
-            var generator = new DocumentationSpecGenerator(source, new FakePostmanSource(), NullLogger<DocumentationSpecGenerator>.Instance);
+            var generator = new DocumentationSpecGenerator(source, new FakePostmanSource(), NullLogger<DocumentationSpecGenerator>.Instance, _files, _directories);
             var options = new DocumentationOptions { SpecOnly = true };
             await generator.Generate(directory, options, cancellationToken: cancellationToken);
-            string previous = await File.ReadAllTextAsync(Path.Combine(directory, "openapi.json"), cancellationToken: cancellationToken);
+            string previous = await _files.Read(Path.Combine(directory, "openapi.json"), cancellationToken: cancellationToken);
             string manifestPath = Path.Combine(directory, "documentation", "manifest.json");
-            string manifest = await File.ReadAllTextAsync(manifestPath, cancellationToken: cancellationToken);
+            string manifest = await _files.Read(manifestPath, cancellationToken: cancellationToken);
             string snapshot = Path.Combine(directory, "documentation", JsonNode.Parse(manifest)![source.Pages[0].Url]!["file"]!.GetValue<string>());
             if (corrupt)
-                await File.WriteAllTextAsync(snapshot, (await File.ReadAllTextAsync(snapshot, cancellationToken: cancellationToken)).Replace("Widgets", "Corrupted", StringComparison.Ordinal), cancellationToken: cancellationToken);
+                await _files.Write(snapshot, (await _files.Read(snapshot, cancellationToken: cancellationToken)).Replace("Widgets", "Corrupted", StringComparison.Ordinal), cancellationToken: cancellationToken);
             else
-                File.Delete(snapshot);
+                await _files.Delete(snapshot, cancellationToken: cancellationToken);
             source.Pages.Clear();
             await MustFail(() => generator.Generate(directory, options, cancellationToken: cancellationToken));
-            Check(previous == await File.ReadAllTextAsync(Path.Combine(directory, "openapi.json"), cancellationToken: cancellationToken), "Unusable snapshot replaced the published specification.");
-            Check(manifest == await File.ReadAllTextAsync(manifestPath, cancellationToken: cancellationToken), "Unusable snapshot replaced the manifest.");
-            JsonNode failure = JsonNode.Parse(await File.ReadAllTextAsync(Path.Combine(directory, "documentation", "crawl-failure.json"), cancellationToken: cancellationToken))!;
+            Check(previous == await _files.Read(Path.Combine(directory, "openapi.json"), cancellationToken: cancellationToken), "Unusable snapshot replaced the published specification.");
+            Check(manifest == await _files.Read(manifestPath, cancellationToken: cancellationToken), "Unusable snapshot replaced the manifest.");
+            JsonNode failure = JsonNode.Parse(await _files.Read(Path.Combine(directory, "documentation", "crawl-failure.json"), cancellationToken: cancellationToken))!;
             Check(failure["PreviousSpecificationRetained"]!.GetValue<bool>() && failure["Error"]!.ToString().Contains(Page().Url, StringComparison.Ordinal), "Snapshot failure was not reported.");
         }
-        finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
+        finally { if (await _directories.Exists(directory)) await _directories.Delete(directory); }
     }
 
     [Test]
     public async ValueTask CachedDraftStillRequiresClientGenerationWhenNotPublished(CancellationToken cancellationToken)
     {
         string directory = Path.Combine(Path.GetTempPath(), "linkedin-docs-test-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(directory);
+        await _directories.Create(directory, cancellationToken: cancellationToken);
         try
         {
-            var generator = new DocumentationSpecGenerator(new FakeSource { Pages = [Page()] }, new FakePostmanSource(), NullLogger<DocumentationSpecGenerator>.Instance);
+            var generator = new DocumentationSpecGenerator(new FakeSource { Pages = [Page()] }, new FakePostmanSource(), NullLogger<DocumentationSpecGenerator>.Instance, _files, _directories);
             string baseline = Path.Combine(directory, "baseline");
             await generator.Generate(baseline, new DocumentationOptions { SpecOnly = true }, cancellationToken: cancellationToken);
             bool changed = await generator.Generate(Path.Combine(directory, "client"), new DocumentationOptions { SpecOnly = true, BaselineDirectory = baseline }, cancellationToken: cancellationToken);
             Check(changed, "An unpublished cached draft incorrectly skipped client generation.");
         }
-        finally { Directory.Delete(directory, true); }
+        finally { await _directories.Delete(directory); }
     }
 
     [Test]
@@ -231,20 +239,20 @@ public sealed class DocumentationTests
         {
             var postman = new FakePostmanSource();
             postman.Collections["widgets"] = "{\"info\":{\"name\":\"Widgets\"},\"item\":[]}";
-            var generator = new DocumentationSpecGenerator(new FakeSource { Pages = [Page()] }, postman, NullLogger<DocumentationSpecGenerator>.Instance);
+            var generator = new DocumentationSpecGenerator(new FakeSource { Pages = [Page()] }, postman, NullLogger<DocumentationSpecGenerator>.Instance, _files, _directories);
             var options = new DocumentationOptions { SpecOnly = true };
             await generator.Generate(directory, options, cancellationToken: cancellationToken);
             Check(!await generator.Generate(directory, options, cancellationToken: cancellationToken), "Identical hybrid sources were unstable.");
             postman.Collections["widgets"] = "{\"info\":{\"name\":\"Updated widgets\"},\"item\":[]}";
             Check(!await generator.Generate(directory, options, cancellationToken: cancellationToken), "Raw metadata-only change regenerated the client.");
-            JsonNode changes = JsonNode.Parse(await File.ReadAllTextAsync(Path.Combine(directory, "documentation", "changes.json"), cancellationToken: cancellationToken))!;
+            JsonNode changes = JsonNode.Parse(await _files.Read(Path.Combine(directory, "documentation", "changes.json"), cancellationToken: cancellationToken))!;
             Check(changes["ChangedPostmanCollections"]![0]!.ToString() == "widgets", "Collection change was not reported.");
-            string previous = await File.ReadAllTextAsync(Path.Combine(directory, "openapi.json"), cancellationToken: cancellationToken);
+            string previous = await _files.Read(Path.Combine(directory, "openapi.json"), cancellationToken: cancellationToken);
             postman.Failure = new InvalidOperationException("Source unavailable with no previous snapshot");
             await MustFail(() => generator.Generate(directory, options, cancellationToken: cancellationToken));
-            Check(previous == await File.ReadAllTextAsync(Path.Combine(directory, "openapi.json"), cancellationToken: cancellationToken), "Download failure replaced the spec.");
+            Check(previous == await _files.Read(Path.Combine(directory, "openapi.json"), cancellationToken: cancellationToken), "Download failure replaced the spec.");
         }
-        finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
+        finally { if (await _directories.Exists(directory)) await _directories.Delete(directory); }
     }
 
     private sealed class FakePostmanSource : IPostmanSpecSource

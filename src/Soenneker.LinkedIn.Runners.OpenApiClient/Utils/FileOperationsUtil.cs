@@ -8,7 +8,6 @@ using Soenneker.Utils.Dotnet.Abstract;
 using Soenneker.Utils.Environment;
 using System;
 using System.IO;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Soenneker.Extensions.ValueTask;
@@ -24,8 +23,6 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
 {
     private static readonly Action<ILogger, string, Exception?> _fileDeleted =
         LoggerMessage.Define<string>(LogLevel.Information, default, "Deleted file: {FilePath}");
-    private static readonly Action<ILogger, string, Exception?> _directoryDeleted =
-        LoggerMessage.Define<string>(LogLevel.Information, default, "Deleted empty directory: {DirectoryPath}");
 
     private readonly ILogger<FileOperationsUtil> _logger;
     private readonly IGitUtil _gitUtil;
@@ -81,15 +78,15 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
             // Keep review artifacts outside the temporary checkout, including when coverage prevents publication.
             string artifacts = _documentationOptions.OutputDirectory ?? Path.Combine(Environment.CurrentDirectory, "output", "playwright");
             string documentation = Path.Combine(gitDirectory, "documentation");
-            if (Directory.Exists(documentation))
+            if (await _directoryUtil.Exists(documentation))
             {
-                Directory.CreateDirectory(Path.Combine(artifacts, "documentation"));
-                if (generated && !File.Exists(Path.Combine(documentation, "crawl-failure.json")))
-                    File.Delete(Path.Combine(artifacts, "documentation", "crawl-failure.json"));
+                await _directoryUtil.Create(Path.Combine(artifacts, "documentation"));
+                if (generated && !await _fileUtil.Exists(Path.Combine(documentation, "crawl-failure.json")))
+                    await _fileUtil.Delete(Path.Combine(artifacts, "documentation", "crawl-failure.json"));
                 foreach (string file in Directory.EnumerateFiles(documentation, generated ? "*.json" : "crawl-failure.json"))
-                    File.Copy(file, Path.Combine(artifacts, "documentation", Path.GetFileName(file)), true);
-                if (generated && File.Exists(Path.Combine(gitDirectory, "openapi.json")))
-                    File.Copy(Path.Combine(gitDirectory, "openapi.json"), Path.Combine(artifacts, "openapi.json"), true);
+                    await _fileUtil.Copy(file, Path.Combine(artifacts, "documentation", Path.GetFileName(file)));
+                if (generated && await _fileUtil.Exists(Path.Combine(gitDirectory, "openapi.json")))
+                    await _fileUtil.Copy(Path.Combine(gitDirectory, "openapi.json"), Path.Combine(artifacts, "openapi.json"));
             }
         }
         if (!changed)
@@ -144,25 +141,7 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
             }
 
             // Delete all empty subdirectories
-            List<string> dirs = await _directoryUtil.GetAllDirectoriesRecursively(directoryPath, cancellationToken);
-            // Process children before parents without allocating LINQ sorting buffers.
-            dirs.Sort(static (left, right) => right.Length.CompareTo(left.Length));
-            foreach (string dir in dirs)
-            {
-                try
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    if (!System.IO.Directory.EnumerateFileSystemEntries(dir).Any())
-                    {
-                        await _directoryUtil.Delete(dir, cancellationToken);
-                        _directoryDeleted(_logger, dir, null);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex, "Failed to delete directory: {DirectoryPath}", dir);
-                }
-            }
+            await _directoryUtil.DeleteEmptyDirectories(directoryPath, cancellationToken);
         }
         catch (Exception ex)
         {

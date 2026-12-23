@@ -1,3 +1,5 @@
+using Soenneker.Utils.File.Registrars;
+using Soenneker.Utils.Directory.Registrars;
 using Microsoft.Extensions.DependencyInjection;
 using Soenneker.Kiota.Util.Registrars;
 using Soenneker.Managers.Runners.Registrars;
@@ -25,6 +27,8 @@ public static class Startup
     public static IServiceCollection SetupIoC(this IServiceCollection services)
     {
         services.AddHostedService<ConsoleHostedService>()
+                .AddFileUtilAsSingleton()
+                .AddDirectoryUtilAsSingleton()
                 .AddSingleton<IFileOperationsUtil, FileOperationsUtil>()
                 .AddSingleton<ILearnDocumentationSource, LearnDocumentationSource>()
                 .AddSingleton<IPostmanSpecSource, PostmanSpecSource>()

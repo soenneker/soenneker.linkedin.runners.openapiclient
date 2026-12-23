@@ -1,3 +1,5 @@
+using Soenneker.Utils.Directory.Abstract;
+using Soenneker.Utils.File.Abstract;
 using System;
 using System.Buffers;
 using System.Collections.Generic;
@@ -15,7 +17,8 @@ using Microsoft.OpenApi.Reader;
 
 namespace Soenneker.LinkedIn.Runners.OpenApiClient.Documentation;
 
-public sealed class DocumentationSpecGenerator(ILearnDocumentationSource source, IPostmanSpecSource postmanSource, ILogger<DocumentationSpecGenerator> logger) : IDocumentationSpecGenerator
+public sealed class DocumentationSpecGenerator(ILearnDocumentationSource source, IPostmanSpecSource postmanSource, ILogger<DocumentationSpecGenerator> logger,
+    IFileUtil fileUtil, IDirectoryUtil directoryUtil) : IDocumentationSpecGenerator
 {
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
@@ -25,13 +28,13 @@ public sealed class DocumentationSpecGenerator(ILearnDocumentationSource source,
         string specPath = Path.Combine(outputDirectory, "openapi.json");
         string snapshotDirectory = Path.Combine(outputDirectory, "documentation");
         string manifestPath = Path.Combine(snapshotDirectory, "manifest.json");
-        string baseline = options.BaselineDirectory != null && File.Exists(Path.Combine(options.BaselineDirectory, "documentation", "manifest.json"))
+        string baseline = options.BaselineDirectory != null && await fileUtil.Exists(Path.Combine(options.BaselineDirectory, "documentation", "manifest.json"), cancellationToken)
             ? options.BaselineDirectory : outputDirectory;
         string baselineManifest = Path.Combine(baseline, "documentation", "manifest.json");
         string baselineSpec = Path.Combine(baseline, "openapi.json");
-        JsonObject? previousManifest = File.Exists(baselineManifest) ? JsonNode.Parse(await File.ReadAllTextAsync(baselineManifest, cancellationToken))!.AsObject() : null;
-        JsonObject? previousSpec = File.Exists(baselineSpec) ? JsonNode.Parse(await File.ReadAllTextAsync(baselineSpec, cancellationToken))!.AsObject() : null;
-        JsonObject? publishedSpec = baselineSpec == specPath ? previousSpec : File.Exists(specPath) ? JsonNode.Parse(await File.ReadAllTextAsync(specPath, cancellationToken))!.AsObject() : null;
+        JsonObject? previousManifest = await fileUtil.Exists(baselineManifest, cancellationToken) ? JsonNode.Parse(await fileUtil.Read(baselineManifest, cancellationToken: cancellationToken))!.AsObject() : null;
+        JsonObject? previousSpec = await fileUtil.Exists(baselineSpec, cancellationToken) ? JsonNode.Parse(await fileUtil.Read(baselineSpec, cancellationToken: cancellationToken))!.AsObject() : null;
+        JsonObject? publishedSpec = baselineSpec == specPath ? previousSpec : await fileUtil.Exists(specPath, cancellationToken) ? JsonNode.Parse(await fileUtil.Read(specPath, cancellationToken: cancellationToken))!.AsObject() : null;
         IReadOnlyList<DocumentationPage> pages;
         PostmanBuild postman;
         string[] missingPages;
@@ -47,9 +50,9 @@ public sealed class DocumentationSpecGenerator(ILearnDocumentationSource source,
                 {
                     string name = Hash(url)[..24] + ".json";
                     string path = Path.Combine(baseline, "documentation", name);
-                    if (!File.Exists(path))
+                    if (!await fileUtil.Exists(path, cancellationToken))
                         throw new InvalidOperationException("No saved documentation snapshot is available for " + url);
-                    string content = await File.ReadAllTextAsync(path, cancellationToken);
+                    string content = await fileUtil.Read(path, cancellationToken: cancellationToken);
                     string? expectedHash = previousManifest![url]?["sha256"]?.GetValue<string>();
                     // Git checkouts may convert JSON line endings on Windows.
                     if (Hash(content) != expectedHash && Hash(content.Replace("\r\n", "\n", StringComparison.Ordinal)) != expectedHash)
@@ -65,7 +68,7 @@ public sealed class DocumentationSpecGenerator(ILearnDocumentationSource source,
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            Directory.CreateDirectory(snapshotDirectory);
+            await directoryUtil.Create(snapshotDirectory, cancellationToken: cancellationToken);
             await WriteIfChanged(Path.Combine(snapshotDirectory, "crawl-failure.json"), JsonSerializer.Serialize(new CrawlFailureReport {
                 Error = ex.Message,
                 PreviousSpecificationRetained = true
@@ -84,7 +87,7 @@ public sealed class DocumentationSpecGenerator(ILearnDocumentationSource source,
         string[] unreadablePreviousPages = pages.Where(p => p.Error != null && previousManifest?.ContainsKey(p.Url) == true && previousManifest[p.Url]?["error"] == null).Select(p => p.Url).ToArray();
         if (unreadablePreviousPages.Length > 0)
         {
-            Directory.CreateDirectory(snapshotDirectory);
+            await directoryUtil.Create(snapshotDirectory, cancellationToken: cancellationToken);
             await WriteIfChanged(Path.Combine(snapshotDirectory, "crawl-failure.json"), JsonSerializer.Serialize(new UnreadablePagesReport {
                 UnreadablePreviouslyTrackedPages = unreadablePreviousPages,
                 PreviousSpecificationRetained = true
@@ -93,7 +96,7 @@ public sealed class DocumentationSpecGenerator(ILearnDocumentationSource source,
         }
         var postmanManifest = new JsonObject();
         string previousPostmanPath = Path.Combine(baseline, "documentation", "postman-manifest.json");
-        JsonObject? previousPostman = File.Exists(previousPostmanPath) ? JsonNode.Parse(await File.ReadAllTextAsync(previousPostmanPath, cancellationToken))!.AsObject() : null;
+        JsonObject? previousPostman = await fileUtil.Exists(previousPostmanPath, cancellationToken) ? JsonNode.Parse(await fileUtil.Read(previousPostmanPath, cancellationToken: cancellationToken))!.AsObject() : null;
         foreach ((string name, string raw) in postman.Collections)
         {
             string filename = "postman-" + name + ".json";
@@ -122,7 +125,7 @@ public sealed class DocumentationSpecGenerator(ILearnDocumentationSource source,
                 .Concat(parsed.Document?.Validate(ValidationRuleSet.GetDefaultRuleSet()).Select(e => e.Message) ?? []).Distinct().ToArray();
             if (parsed.Document == null || errors.Length > 0)
             {
-                Directory.CreateDirectory(snapshotDirectory);
+                await directoryUtil.Create(snapshotDirectory, cancellationToken: cancellationToken);
                 await WriteIfChanged(Path.Combine(snapshotDirectory, "crawl-failure.json"), JsonSerializer.Serialize(new ValidationErrorsReport { ValidationErrors = errors, PreviousSpecificationRetained = true }, AotJsonContext.Get<ValidationErrorsReport>(JsonOptions)) + "\n", cancellationToken);
                 throw new InvalidOperationException("Generated OpenAPI failed validation: " + string.Join("; ", errors));
             }
@@ -134,13 +137,13 @@ public sealed class DocumentationSpecGenerator(ILearnDocumentationSource source,
             ? Operations(previousSpec).Except(Operations(build.Document), StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray() : [];
         if (removedOperations.Length > 0)
         {
-            Directory.CreateDirectory(snapshotDirectory);
+            await directoryUtil.Create(snapshotDirectory, cancellationToken: cancellationToken);
             await WriteIfChanged(Path.Combine(snapshotDirectory, "crawl-failure.json"), JsonSerializer.Serialize(new RemovedOperationsReport { RemovedOperations = removedOperations, PreviousSpecificationRetained = true }, AotJsonContext.Get<RemovedOperationsReport>(JsonOptions)) + "\n", cancellationToken);
             throw new InvalidOperationException("Previously generated operations disappeared from the documentation. Review these removals before replacing the baseline: " + string.Join(", ", removedOperations));
         }
-        Directory.CreateDirectory(snapshotDirectory);
+        await directoryUtil.Create(snapshotDirectory, cancellationToken: cancellationToken);
         string failurePath = Path.Combine(snapshotDirectory, "crawl-failure.json");
-        if (File.Exists(failurePath)) File.Delete(failurePath);
+        await fileUtil.DeleteIfExists(failurePath, cancellationToken: cancellationToken);
         foreach ((string name, string content) in snapshots)
             await WriteIfChanged(Path.Combine(snapshotDirectory, name), content, cancellationToken);
         await WriteIfChanged(manifestPath, Serialize(manifest), cancellationToken);
@@ -239,15 +242,9 @@ public sealed class DocumentationSpecGenerator(ILearnDocumentationSource source,
         else node.WriteTo(writer, JsonOptions);
     }
 
-    private static async Task WriteIfChanged(string path, string content, CancellationToken cancellationToken)
+    private async Task WriteIfChanged(string path, string content, CancellationToken cancellationToken)
     {
-        if (File.Exists(path) && await File.ReadAllTextAsync(path, cancellationToken) == content) return;
-        string temporary = path + ".tmp";
-        try
-        {
-            await File.WriteAllTextAsync(temporary, content, cancellationToken);
-            File.Move(temporary, path, true);
-        }
-        finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        if (await fileUtil.Exists(path, cancellationToken) && await fileUtil.Read(path, cancellationToken: cancellationToken) == content) return;
+        await fileUtil.WriteAtomically(path, content, cancellationToken: cancellationToken);
     }
 }
